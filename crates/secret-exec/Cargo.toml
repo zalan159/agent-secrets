@@ -1,0 +1,14 @@
+[package]
+name = "secret-exec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "No-daemon exec wrapper: resolve secret:// refs, run a command, scrub secrets from its output. The primitive that lets Claude Code / Codex / Cteno agents use secrets without the plaintext entering the transcript."
+
+[[bin]]
+name = "secret-exec"
+path = "src/main.rs"
+
+[dependencies]
+secret-core = { path = "../secret-core" }

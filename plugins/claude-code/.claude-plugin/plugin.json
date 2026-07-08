@@ -1,0 +1,8 @@
+{
+  "name": "cteno-secretkit",
+  "version": "0.1.0",
+  "description": "Let the agent use API keys and passwords to get work done without the plaintext ever entering the transcript. The agent references secrets as secret://vault/<id> and runs commands through secret-exec, which resolves the value downstream and scrubs it back out of the output.",
+  "author": { "name": "Cteno" },
+  "homepage": "https://github.com/zalan159/cteno-secretkit",
+  "license": "MIT"
+}

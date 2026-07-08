@@ -1,0 +1,9 @@
+[package]
+name = "secret-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Pure reference-parsing / substitution / output-scrubbing primitives for agent secret injection."
+
+[dependencies]

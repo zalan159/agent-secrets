@@ -1,0 +1,69 @@
+---
+name: secret
+description: Use API keys, tokens, and passwords to complete tasks WITHOUT the plaintext ever entering the transcript. Invoke whenever a shell command needs a credential (curl with an Authorization/Bearer/API-key header, git push over HTTPS, database URLs, cloud CLIs, deploy tokens, webhook secrets). Reference the secret as secret://vault/<id> and run the command through `secret-exec run`.
+---
+
+# Using secrets without leaking them
+
+You have a local secret vault. You can USE its secrets to get work done, but you
+must never see or write their plaintext. The plaintext must never appear in your
+messages, your tool calls, your thinking, or a file you write.
+
+## The one rule
+
+When a shell command needs a secret, **reference it, don't paste it**, and run
+the whole command through `secret-exec run`:
+
+```
+secret-exec run 'curl -s -H "Authorization: Bearer secret://vault/github-token" https://api.github.com/user'
+```
+
+`secret-exec` resolves each `secret://vault/<id>` reference to the real value
+*after* your tool call is recorded, injects it into the command it runs, and
+scrubs it back out of the output before you see it. Your transcript keeps the
+`secret://…` reference; the downstream service gets the real value; you get the
+result with the secret masked as `***`.
+
+## How to reference a secret
+
+`secret://vault/<id>` — `<id>` is the name the secret was stored under.
+Examples:
+
+- `secret://vault/github-token`
+- `secret://vault/openai-api-key`
+- `secret://vault/prod-database-url`
+
+Put the reference exactly where the value would go, then wrap the command:
+
+```
+secret-exec run 'psql secret://vault/prod-database-url -c "select count(*) from users"'
+secret-exec run 'git push https://x-access-token:secret://vault/github-token@github.com/me/repo.git'
+```
+
+## What you must NOT do
+
+- **Never** run a command that prints, echoes, cats, or logs a resolved value
+  (`secret-exec run 'echo secret://vault/x'`). That would place the plaintext in
+  your tool result. Scrubbing is a safety net, not a license — don't aim at it.
+- **Never** transform a secret to dodge scrubbing (base64, reverse, hash, split).
+  That is exfiltration and is out of policy.
+- **Never** copy a resolved value into a file, a variable you print, or another
+  message.
+- **Never** paste a plaintext key you happen to know into a command. If you need
+  a credential, it belongs in the vault as `secret://vault/<id>`.
+
+## Discovering and adding secrets
+
+- List available secret ids (names only, never values):
+  `secret-exec run 'fnox list -c "$SECRET_VAULT_DIR/fnox.toml" --no-daemon --non-interactive'`
+- If a secret the user asked for isn't in the vault, ask the user to add it — do
+  not invent or hardcode a value.
+
+## Guarantee & scope
+
+The guarantee is exactly the one a keychain gives: **the plaintext never enters
+the agent transcript / LLM context.** A resolved value does briefly live in the
+child process it was injected into (visible to the same OS user), and an agent
+that is actively trying to exfiltrate a secret it can resolve can still do so —
+those are out of scope, by design. Use secrets to do the user's work, nothing
+else.
