@@ -4,3 +4,4 @@
 *.age
 identity.txt
 fnox.toml
+.DS_Store

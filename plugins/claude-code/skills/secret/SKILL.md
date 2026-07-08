@@ -52,14 +52,37 @@ secret-exec run 'git push https://x-access-token:secret://vault/github-token@git
 - **Never** paste a plaintext key you happen to know into a command. If you need
   a credential, it belongs in the vault as `secret://vault/<id>`.
 
-## Discovering and adding secrets
+## First-time setup (vault not created yet)
 
-- List available secret ids (names only, never values): `secret-exec list`
-- If a secret the user asked for isn't in the vault, ask the user to add it — do
-  not invent or hardcode a value.
-- If a `secret-exec run` fails with `identity_not_found` / `locked`, the vault is
-  locked. You cannot unlock it — the passphrase is entered by the user out of
-  band (`secret-exec unlock`). Ask the user to unlock the vault, then retry.
+If a command fails with **`fnox.toml` No such file** / **vault not found**, the
+user hasn't set up a vault. **Do NOT hand-write the fnox config** — use
+`secret-exec init`, and have the user set the **master passphrase in a real
+terminal** (never in the chat):
+
+1. Tell the user (plainly): "You don't have a vault yet. I'll create one — you'll
+   set a **master passphrase** that protects all your keys and is what you use to
+   restore on a new machine. I'll open a terminal; type it there — I can't see it."
+2. Open a terminal running `secret-exec init` — macOS:
+   `osascript -e 'tell application "Terminal" to activate' -e 'tell application "Terminal" to do script "secret-exec init"'`
+   (Windows: `start cmd /k secret-exec init`; Linux: ask the user to run
+   `secret-exec init` in a terminal.)
+3. After they see `✓`, continue. Then remind them to **back up** `fnox.toml` +
+   `identity.age` from `~/.config/agent-secrets/` (encrypted; restore with the
+   passphrase on a new machine).
+
+## Import / discover secrets
+
+- Import existing keys (encrypts, no unlock needed): `secret-exec import ~/.env`
+  (or `--format json`). Never print the file's contents.
+- List secret ids (names only, never values): `secret-exec list`
+- If a secret the user asked for isn't in the vault, ask the user — never invent a value.
+
+## Unlocking (needed to USE a secret)
+
+- If `secret-exec run` fails with `identity_not_found` / `locked`, the vault is
+  locked. You CANNOT unlock it in the chat — the passphrase is entered out of band.
+  Open a terminal for the user: `secret-exec unlock` (macOS via the same osascript
+  as above), have them type the master passphrase there, then retry.
 
 ## Guarantee & scope
 

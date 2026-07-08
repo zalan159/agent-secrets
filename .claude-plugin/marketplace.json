@@ -1,0 +1,20 @@
+{
+  "name": "agent-secrets",
+  "owner": {
+    "name": "Cteno",
+    "url": "https://github.com/zalan159/agent-secrets"
+  },
+  "metadata": {
+    "description": "Agent Secrets — let an AI agent use API keys and passwords to get work done without the plaintext ever entering the transcript.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "agent-secrets",
+      "source": "./plugins/claude-code",
+      "description": "Reference a secret as secret://vault/<id>; secret-exec resolves it downstream and scrubs it from output. age-encrypted local vault, no daemon, no cloud. Needs the secret-exec CLI on PATH.",
+      "version": "0.1.0",
+      "author": { "name": "Cteno" }
+    }
+  ]
+}

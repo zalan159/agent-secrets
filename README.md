@@ -93,19 +93,21 @@ install -m755 target/release/secret-exec ~/.local/bin/
 You also need [`fnox`](https://github.com/) and [`age`](https://age-encryption.org)
 on `PATH`.
 
-### Set up a vault
+### Set up a vault — one command
 
 ```bash
-mkdir -p ~/.config/agent-secrets && cd ~/.config/agent-secrets
-age-keygen -o identity.txt                       # your identity (recipient printed)
-# create fnox.toml with:  [providers.local]\n type="age"\n recipients=["age1…"]
-FNOX_AGE_KEY_FILE=identity.txt fnox set github-token 'ghp_…' --provider local -c fnox.toml --no-daemon --non-interactive
-# passphrase-wrap the identity for backup, then DELETE the raw one:
-age -p -o identity.age identity.txt && rm identity.txt
+secret-exec init      # prompts (hidden) for a MASTER PASSPHRASE, twice
 ```
 
-Now `identity.age` (encrypted) + `fnox.toml` (ciphertext) are the only vault
-files at rest — safe to sync anywhere.
+`init` generates the age keypair, writes `fnox.toml` (public recipient), and
+passphrase-wraps the private identity into `identity.age`. **The master passphrase
+protects everything and is what you use to restore on a new machine — remember it;
+it cannot be recovered.** Afterward, `identity.age` (encrypted) + `fnox.toml`
+(ciphertext) are the only vault files at rest — safe to sync anywhere.
+
+> `init` (and `unlock`) require a real terminal so the passphrase is typed
+> out-of-band. An agent that hits an uninitialized vault should open a terminal
+> for you rather than ask for the passphrase in chat.
 
 ### Import your existing keys
 

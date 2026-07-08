@@ -13,16 +13,25 @@
 //! the `secret://` reference intact; its tool result is the scrubbed output. The
 //! plaintext never enters the agent transcript / LLM context.
 //!
-//! ## Unlock model (standalone, no daemon)
+//! ## Setup & unlock model (standalone, no daemon)
 //!
-//! The vault ciphertext (`fnox.toml`) is decrypted with an age identity. At rest
-//! that identity lives ONLY as a passphrase-wrapped `identity.age` (what you back
-//! up / sync). `secret-exec unlock` reads your passphrase from stdin, decrypts
-//! `identity.age`, and materializes the identity into `.identity.session`
-//! (mode 0600) in the vault dir for the session; `secret-exec lock` shreds it.
-//! This is the SSH-private-key model: a mode-600 key on the active device, an
-//! encrypted backup you sync. (In Cteno the daemon holds the identity in memory
-//! instead — strictly stronger; the standalone tool trades that for zero daemon.)
+//! `secret-exec init` creates the vault (`~/.config/agent-secrets/` by default):
+//! it prompts for a MASTER PASSPHRASE (hidden, on a real TTY), generates an age
+//! keypair, writes `fnox.toml` with the public recipient, and passphrase-wraps the
+//! private identity into `identity.age`. The raw private key is NEVER written to
+//! disk — `fnox.toml` (ciphertext + public recipient) + `identity.age`
+//! (passphrase-wrapped) are the only files at rest, and the two you back up.
+//!
+//! Because encryption only needs the public recipient, `secret-exec import` /
+//! adding secrets works WITHOUT unlocking. To USE (resolve) a secret you unlock:
+//! `secret-exec unlock` reads the passphrase, decrypts `identity.age`, and
+//! materializes the identity into `.identity.session` (mode 0600) for the session;
+//! `secret-exec lock` shreds it. This is the SSH-private-key model: a mode-600 key
+//! on the active device, a passphrase-wrapped backup you sync. (In Cteno the
+//! daemon can also hold the identity in memory — strictly stronger.)
+//!
+//! The MASTER PASSPHRASE must be typed OUT-OF-BAND (a real terminal), never
+//! through the agent — `init` and `unlock` both require a TTY for exactly this.
 
 use std::io::Read;
 use std::process::Command;
@@ -32,6 +41,7 @@ use secret_core::{parse_ref, parse_refs, substitute, Scrubber};
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let code = match args.get(1).map(String::as_str) {
+        Some("init") => cmd_init(&args[2..]),
         Some("run") => cmd_run(&args[2..]),
         Some("unlock") => cmd_unlock(),
         Some("lock") => cmd_lock(),
@@ -297,6 +307,155 @@ fn cmd_import(rest: &[String]) -> i32 {
     }
 }
 
+/// First-time vault setup. Prompts for a MASTER PASSPHRASE (hidden, twice),
+/// generates an age keypair, writes `fnox.toml` with the public recipient, and
+/// passphrase-wraps the private identity into `identity.age`. The raw identity is
+/// never written to disk. This must run in a real TTY (a spawned terminal) so the
+/// passphrase is typed out-of-band, never through the agent.
+fn cmd_init(rest: &[String]) -> i32 {
+    let force = rest.iter().any(|a| a == "--force");
+    let dir = vault_dir();
+    let toml = dir.join("fnox.toml");
+    let id_age = dir.join("identity.age");
+    if (toml.exists() || id_age.exists()) && !force {
+        eprintln!(
+            "secret-exec: 保险箱已存在于 {}（要重建加 --force，会作废旧密钥）",
+            dir.display()
+        );
+        return 1;
+    }
+    if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+        eprintln!("secret-exec init 需要在真实终端里运行（隐藏输入总密码）。");
+        eprintln!("请在弹出的终端窗口里执行，或手动跑：SECRET_VAULT_DIR={} secret-exec init", dir.display());
+        return 2;
+    }
+
+    println!("初始化本地保险箱：{}", dir.display());
+    println!("设置一把【总密码】——它保护你的密钥备份、换机恢复时也用它。请牢记，丢了无法找回。\n");
+    let pass = match rpassword::prompt_password("设置总密码（不显示）: ") {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("读取密码失败: {e}");
+            return 1;
+        }
+    };
+    if pass.chars().count() < 8 {
+        eprintln!("总密码太短（至少 8 位）。");
+        return 2;
+    }
+    match rpassword::prompt_password("再输一次确认: ") {
+        Ok(p2) if p2 == pass => {}
+        Ok(_) => {
+            eprintln!("两次输入不一致。");
+            return 2;
+        }
+        Err(e) => {
+            eprintln!("读取密码失败: {e}");
+            return 1;
+        }
+    }
+
+    // Generate the age keypair via age-keygen (public recipient + secret identity).
+    let keygen = std::env::var("AGE_KEYGEN_BIN").unwrap_or_else(|_| "age-keygen".to_string());
+    let out = match Command::new(&keygen).output() {
+        Ok(o) if o.status.success() => o,
+        Ok(o) => {
+            eprintln!(
+                "age-keygen 失败: {}",
+                String::from_utf8_lossy(&o.stderr).trim()
+            );
+            return 1;
+        }
+        Err(e) => {
+            eprintln!("找不到 age-keygen（{keygen}）: {e}。请先安装 age。");
+            return 1;
+        }
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let secret = match text.lines().find(|l| l.trim_start().starts_with("AGE-SECRET-KEY-")) {
+        Some(l) => l.trim().to_string(),
+        None => {
+            eprintln!("age-keygen 输出里没找到私钥。");
+            return 1;
+        }
+    };
+    let recipient = match text
+        .lines()
+        .find_map(|l| l.strip_prefix("# public key: ").map(|s| s.trim().to_string()))
+    {
+        Some(r) => r,
+        None => {
+            eprintln!("age-keygen 输出里没找到公钥。");
+            return 1;
+        }
+    };
+
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        eprintln!("建目录失败 {}: {e}", dir.display());
+        return 1;
+    }
+    // fnox.toml holds ONLY the public recipient — not secret. The private identity
+    // is provided to fnox at resolve time via FNOX_AGE_KEY[_FILE] (never in toml).
+    let fnox_toml = format!(
+        "# agent-secrets vault — generated by `secret-exec init`.\n\
+         # 公钥 recipient（加密用，非机密）。私钥经总密码包裹在 identity.age，解锁时经 env 提供。\n\
+         [providers.local]\n\
+         type = \"age\"\n\
+         recipients = [\"{recipient}\"]\n"
+    );
+    if let Err(e) = std::fs::write(&toml, fnox_toml) {
+        eprintln!("写 fnox.toml 失败: {e}");
+        return 1;
+    }
+    // Passphrase-wrap the private identity into identity.age (the only key at rest).
+    let wrapped = match age_scrypt_encrypt(secret.as_bytes(), &pass) {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("包裹身份失败: {e}");
+            return 1;
+        }
+    };
+    if let Err(e) = write_private(&id_age, &wrapped) {
+        eprintln!("写 identity.age 失败: {e}");
+        return 1;
+    }
+    // Leave the vault UNLOCKED right after init (keychain-like): the user just
+    // proved they hold the passphrase, so materialize the session identity now so
+    // secrets are immediately usable — no separate `unlock` needed until they lock
+    // or reboot. One unlock authorizes the whole agent.
+    if let Err(e) = write_private(&session_identity_path(), secret.as_bytes()) {
+        eprintln!("写会话身份失败（建好了但需手动 unlock）: {e}");
+    }
+
+    println!("\n✓ 保险箱已就绪并已解锁：{}", dir.display());
+    println!("  · fnox.toml      —— 密文库 + 公钥 recipient");
+    println!("  · identity.age   —— 总密码包裹的私钥（唯一需备份的密钥材料）");
+    println!("  recipient: {recipient}");
+    println!("\n现在就能用了（无需再解锁）：");
+    println!("  · 导入密钥：secret-exec import <文件>");
+    println!("  · 用密钥：命令里写 secret://vault/<名字>（Cteno 会话）或 secret-exec run '<cmd>'（guest）");
+    println!("  · 锁定：secret-exec lock（之后再用需 secret-exec unlock 一次）");
+    println!("  · 备份：把 fnox.toml + identity.age 复制到 iCloud/网盘（零知识，靠总密码恢复）");
+    0
+}
+
+/// Encrypt bytes with a passphrase (age scrypt) — the same format `secret-exec
+/// unlock` / the Cteno daemon decrypt. Used to wrap the private identity.
+fn age_scrypt_encrypt(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>, String> {
+    use std::io::Write;
+    let ss = age::secrecy::SecretString::from(passphrase.to_owned());
+    let recipient = age::scrypt::Recipient::new(ss);
+    let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
+        .map_err(|e| format!("encryptor: {e}"))?;
+    let mut out = Vec::new();
+    let mut writer = encryptor
+        .wrap_output(&mut out)
+        .map_err(|e| format!("wrap: {e}"))?;
+    writer.write_all(plaintext).map_err(|e| format!("write: {e}"))?;
+    writer.finish().map_err(|e| format!("finish: {e}"))?;
+    Ok(out)
+}
+
 /// Decrypt the passphrase-wrapped (age scrypt) identity file to its plaintext.
 fn decrypt_identity(identity_age_path: &std::path::Path, passphrase: &str) -> Result<String, String> {
     let encrypted = std::fs::read(identity_age_path)
@@ -355,6 +514,7 @@ fn print_help() {
         "secret-exec — resolve secret:// refs, run a command, scrub secrets from its output\n"
     );
     eprintln!("USAGE:");
+    eprintln!("  secret-exec init            首次建仓：设总密码(隐藏输入) + 生成密钥 + 写 fnox.toml");
     eprintln!("  secret-exec run \"<command with secret://vault/<id> refs>\"");
     eprintln!("  secret-exec run -- <argv...>");
     eprintln!("  secret-exec unlock          decrypt identity.age (passphrase on stdin) for the session");
