@@ -345,7 +345,7 @@ fn vault_dir() -> std::path::PathBuf {
     if let Ok(home) = std::env::var("HOME") {
         return std::path::PathBuf::from(home)
             .join(".config")
-            .join("cteno-secretkit");
+            .join("agent-secrets");
     }
     std::path::PathBuf::from(".")
 }
@@ -363,7 +363,7 @@ fn print_help() {
     eprintln!("  secret-exec list            list secret ids (names only)");
     eprintln!("  secret-exec import <file>   import KEY=value / json / yaml into the vault\n");
     eprintln!("ENV:");
-    eprintln!("  SECRET_VAULT_DIR    dir holding fnox.toml + identity.age (default: ~/.config/cteno-secretkit)");
+    eprintln!("  SECRET_VAULT_DIR    dir holding fnox.toml + identity.age (default: ~/.config/agent-secrets)");
     eprintln!("  FNOX_BIN            fnox binary (default: fnox)");
     eprintln!("  FNOX_AGE_KEY[_FILE] age identity override (else the session unlock is used)");
 }

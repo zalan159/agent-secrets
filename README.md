@@ -1,4 +1,4 @@
-# cteno-secretkit
+# agent-secrets
 
 **Let an AI agent use your API keys and passwords to get work done — without the
 plaintext ever entering its transcript.**
@@ -96,7 +96,7 @@ on `PATH`.
 ### Set up a vault
 
 ```bash
-mkdir -p ~/.config/cteno-secretkit && cd ~/.config/cteno-secretkit
+mkdir -p ~/.config/agent-secrets && cd ~/.config/agent-secrets
 age-keygen -o identity.txt                       # your identity (recipient printed)
 # create fnox.toml with:  [providers.local]\n type="age"\n recipients=["age1…"]
 FNOX_AGE_KEY_FILE=identity.txt fnox set github-token 'ghp_…' --provider local -c fnox.toml --no-daemon --non-interactive
@@ -127,7 +127,7 @@ bundled skill teaches the agent to reference `secret://vault/<id>` and wrap
 commands in `secret-exec run`. Point at the vault and unlock it for the session:
 
 ```bash
-export SECRET_VAULT_DIR="$HOME/.config/cteno-secretkit"
+export SECRET_VAULT_DIR="$HOME/.config/agent-secrets"
 printf '%s' "$YOUR_PASSPHRASE" | secret-exec unlock
 # … run Claude Code; the agent uses secrets via secret-exec run … #
 secret-exec lock   # when done

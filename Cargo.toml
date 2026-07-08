@@ -6,4 +6,4 @@ members = ["crates/secret-core", "crates/secret-exec"]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/zalan159/cteno-secretkit"
+repository = "https://github.com/zalan159/agent-secrets"

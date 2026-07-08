@@ -29,20 +29,21 @@ reverse) to dodge scrubbing; never copy one into a file or another message.
 
 ## 2. Make `secret-exec` reachable
 
-`secret-exec` must be on `PATH` inside Codex's exec sandbox, and the vault env
-must be exported before Codex starts:
+`secret-exec` must be on `PATH` inside Codex's exec sandbox. Point at the vault
+and unlock it for the session before starting Codex:
 
 ```bash
-export SECRET_VAULT_DIR="$HOME/.config/cteno-secretkit"
+export SECRET_VAULT_DIR="$HOME/.config/agent-secrets"
 export FNOX_BIN="$(command -v fnox)"
-# your unlock step exports the age identity for the session:
-export FNOX_AGE_KEY_FILE="$SECRET_VAULT_DIR/identity"   # or FNOX_AGE_KEY=...
+printf '%s' "$YOUR_PASSPHRASE" | secret-exec unlock   # opens the vault for the session
 codex
+# secret-exec lock   # when done
 ```
 
-Codex inherits the parent environment, so the identity your unlock step exported
-is available to the `fnox` child that `secret-exec` spawns — and to nothing that
-gets recorded.
+`secret-exec unlock` decrypts `identity.age` into a mode-0600 session file that
+`secret-exec` passes to the `fnox` child alone — never into anything Codex
+records. (If you'd rather manage the identity yourself, exporting `FNOX_AGE_KEY`
+/ `FNOX_AGE_KEY_FILE` overrides the session file.)
 
 ## Notes
 
