@@ -54,10 +54,12 @@ secret-exec run 'git push https://x-access-token:secret://vault/github-token@git
 
 ## Discovering and adding secrets
 
-- List available secret ids (names only, never values):
-  `secret-exec run 'fnox list -c "$SECRET_VAULT_DIR/fnox.toml" --no-daemon --non-interactive'`
+- List available secret ids (names only, never values): `secret-exec list`
 - If a secret the user asked for isn't in the vault, ask the user to add it — do
   not invent or hardcode a value.
+- If a `secret-exec run` fails with `identity_not_found` / `locked`, the vault is
+  locked. You cannot unlock it — the passphrase is entered by the user out of
+  band (`secret-exec unlock`). Ask the user to unlock the vault, then retry.
 
 ## Guarantee & scope
 

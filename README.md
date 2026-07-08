@@ -44,10 +44,25 @@ key into a transcript that gets logged, synced, and fed back into a model.
 
 Secrets are stored **encrypted at rest** with [age](https://age-encryption.org)
 via [fnox](https://github.com/) — a single `fnox.toml` holds age-encrypted
-ciphertext, one line per secret. The age **identity** (the decryption key) is
-never written next to the vault: it is unlocked from a passphrase-wrapped
-`identity.age` into memory for the session, and exported to the `fnox` child that
-`secret-exec` spawns as `FNOX_AGE_KEY` — never to anything that gets recorded.
+ciphertext, one line per secret. The age **identity** (the decryption key) never
+lives next to the vault at rest: at rest it exists only as a **passphrase-wrapped
+`identity.age`** (that is what you back up / sync).
+
+You open the vault with your passphrase:
+
+```
+printf '%s' "$PASSPHRASE" | secret-exec unlock   # decrypts identity.age for the session
+… agent does its work …
+secret-exec lock                                 # shreds the session identity
+```
+
+`secret-exec unlock` decrypts `identity.age` and materializes the identity into
+`.identity.session` (mode 0600) in the vault dir; every `secret-exec run` passes
+it to the `fnox` child alone, never to anything that gets recorded; `lock` shreds
+it. This is the **SSH-private-key model**: a mode-600 key on the active device,
+an encrypted backup you sync — nothing raw ever leaves the machine. (Inside
+**Cteno**, the daemon holds the unlocked identity in memory instead of a session
+file — strictly stronger; the standalone tool trades that for zero daemon.)
 
 Because the vault is just an age-encrypted file, **backup and cross-device sync
 are trivial and zero-knowledge**: copy `fnox.toml` (ciphertext) and the
@@ -85,19 +100,24 @@ mkdir -p ~/.config/cteno-secretkit && cd ~/.config/cteno-secretkit
 age-keygen -o identity.txt                       # your identity (recipient printed)
 # create fnox.toml with:  [providers.local]\n type="age"\n recipients=["age1…"]
 FNOX_AGE_KEY_FILE=identity.txt fnox set github-token 'ghp_…' --provider local -c fnox.toml --no-daemon --non-interactive
-# then passphrase-wrap the identity for backup and DELETE the raw one:
+# passphrase-wrap the identity for backup, then DELETE the raw one:
 age -p -o identity.age identity.txt && rm identity.txt
 ```
 
+Now `identity.age` (encrypted) + `fnox.toml` (ciphertext) are the only vault
+files at rest — safe to sync anywhere.
+
 ### Claude Code
 
-Install the plugin directory (`plugins/claude-code`) as a Claude Code plugin. The
+Install the plugin directory (`plugins/claude-code`) as a Claude Code plugin; the
 bundled skill teaches the agent to reference `secret://vault/<id>` and wrap
-commands in `secret-exec run`. Export the vault env before launching:
+commands in `secret-exec run`. Point at the vault and unlock it for the session:
 
 ```bash
 export SECRET_VAULT_DIR="$HOME/.config/cteno-secretkit"
-export FNOX_AGE_KEY_FILE="$SECRET_VAULT_DIR/identity.txt"   # from your unlock step
+printf '%s' "$YOUR_PASSPHRASE" | secret-exec unlock
+# … run Claude Code; the agent uses secrets via secret-exec run … #
+secret-exec lock   # when done
 ```
 
 ### Codex

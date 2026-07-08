@@ -1,4 +1,4 @@
-//! `secret-exec` — the no-daemon exec wrapper.
+//! `secret-exec` — the no-daemon exec wrapper + vault unlock.
 //!
 //! An agent that needs a secret writes a normal command with a `secret://<scheme>/<id>`
 //! reference and hands the WHOLE command to `secret-exec run`:
@@ -13,12 +13,18 @@
 //! the `secret://` reference intact; its tool result is the scrubbed output. The
 //! plaintext never enters the agent transcript / LLM context.
 //!
-//! This binary holds NO long-running state and spawns NO daemon: each invocation
-//! resolves via the configured provider (`fnox` for the `vault` scheme) and exits.
-//! The age identity used for decryption comes from the environment your unlock
-//! step exports (`FNOX_AGE_KEY` / `FNOX_AGE_KEY_FILE`) — it is passed only to the
-//! resolver child, never printed.
+//! ## Unlock model (standalone, no daemon)
+//!
+//! The vault ciphertext (`fnox.toml`) is decrypted with an age identity. At rest
+//! that identity lives ONLY as a passphrase-wrapped `identity.age` (what you back
+//! up / sync). `secret-exec unlock` reads your passphrase from stdin, decrypts
+//! `identity.age`, and materializes the identity into `.identity.session`
+//! (mode 0600) in the vault dir for the session; `secret-exec lock` shreds it.
+//! This is the SSH-private-key model: a mode-600 key on the active device, an
+//! encrypted backup you sync. (In Cteno the daemon holds the identity in memory
+//! instead — strictly stronger; the standalone tool trades that for zero daemon.)
 
+use std::io::Read;
 use std::process::Command;
 
 use secret_core::{parse_ref, parse_refs, substitute, Scrubber};
@@ -27,6 +33,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let code = match args.get(1).map(String::as_str) {
         Some("run") => cmd_run(&args[2..]),
+        Some("unlock") => cmd_unlock(),
+        Some("lock") => cmd_lock(),
+        Some("status") => cmd_status(),
+        Some("list") => cmd_list(),
         Some("-h") | Some("--help") | Some("help") | None => {
             print_help();
             0
@@ -39,6 +49,10 @@ fn main() {
     };
     std::process::exit(code);
 }
+
+// ---------------------------------------------------------------------------
+// run — the exec wrapper
+// ---------------------------------------------------------------------------
 
 fn cmd_run(rest: &[String]) -> i32 {
     // Accept either a single quoted command string, or `-- <argv...>`.
@@ -101,20 +115,21 @@ fn resolve(reference: &str) -> Result<String, String> {
     }
 }
 
-/// Resolve via `fnox get`. fnox owns the age decryption using the identity your
-/// unlock step exported into the environment; we only pass the id and config.
+/// Resolve via `fnox get`. fnox owns the age decryption using the identity from
+/// the session unlock (`.identity.session`) or a caller-provided env var; we only
+/// pass the id and config, and inject the identity into the fnox child alone.
 fn resolve_fnox(id: &str) -> Result<String, String> {
     let fnox = std::env::var("FNOX_BIN").unwrap_or_else(|_| "fnox".to_string());
     let toml = vault_dir().join("fnox.toml");
-    let out = Command::new(&fnox)
-        .arg("get")
+    let mut cmd = Command::new(&fnox);
+    cmd.arg("get")
         .arg(id)
         .arg("-c")
         .arg(&toml)
         .arg("--no-daemon")
-        .arg("--non-interactive")
-        .output()
-        .map_err(|e| format!("spawn {fnox}: {e}"))?;
+        .arg("--non-interactive");
+    inject_identity(&mut cmd);
+    let out = cmd.output().map_err(|e| format!("spawn {fnox}: {e}"))?;
     if !out.status.success() {
         return Err(format!(
             "fnox get exited {}: {}",
@@ -126,6 +141,140 @@ fn resolve_fnox(id: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout)
         .trim_end_matches(['\n', '\r'])
         .to_string())
+}
+
+/// Point the resolver child at the age identity. A caller-provided
+/// `FNOX_AGE_KEY` / `FNOX_AGE_KEY_FILE` wins (it is already in our env and thus
+/// inherited); otherwise fall back to the session identity from `unlock`. The
+/// identity is set only on the child — never process-wide.
+fn inject_identity(cmd: &mut Command) {
+    let has_env =
+        std::env::var_os("FNOX_AGE_KEY").is_some() || std::env::var_os("FNOX_AGE_KEY_FILE").is_some();
+    if has_env {
+        return; // inherited from our env, scoped to this child already
+    }
+    let sess = session_identity_path();
+    if sess.exists() {
+        cmd.env("FNOX_AGE_KEY_FILE", &sess);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// unlock / lock / status — session identity management (no daemon)
+// ---------------------------------------------------------------------------
+
+fn cmd_unlock() -> i32 {
+    let mut pass = String::new();
+    if std::io::stdin().read_line(&mut pass).is_err() {
+        eprintln!("secret-exec: failed to read passphrase from stdin");
+        return 1;
+    }
+    let pass = pass.trim_end_matches(['\n', '\r']).to_string();
+    if pass.is_empty() {
+        eprintln!("secret-exec: empty passphrase (pipe it on stdin: `printf '%s' \"$PASS\" | secret-exec unlock`)");
+        return 2;
+    }
+    let id_age = vault_dir().join("identity.age");
+    let identity = match decrypt_identity(&id_age, &pass) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("secret-exec: {e}");
+            return 1;
+        }
+    };
+    let recipient = identity
+        .lines()
+        .find_map(|l| l.trim().parse::<age::x25519::Identity>().ok())
+        .map(|id| id.to_public().to_string())
+        .unwrap_or_else(|| "unknown".to_string());
+    let sess = session_identity_path();
+    if let Err(e) = write_private(&sess, identity.as_bytes()) {
+        eprintln!("secret-exec: cannot write session identity: {e}");
+        return 1;
+    }
+    println!("unlocked: {recipient}");
+    0
+}
+
+fn cmd_lock() -> i32 {
+    let sess = session_identity_path();
+    if sess.exists() {
+        // best-effort shred: overwrite then remove
+        if let Ok(meta) = std::fs::metadata(&sess) {
+            let _ = std::fs::write(&sess, vec![0u8; meta.len() as usize]);
+        }
+        if let Err(e) = std::fs::remove_file(&sess) {
+            eprintln!("secret-exec: cannot remove session identity: {e}");
+            return 1;
+        }
+    }
+    println!("locked");
+    0
+}
+
+fn cmd_status() -> i32 {
+    let unlocked = session_identity_path().exists()
+        || std::env::var_os("FNOX_AGE_KEY").is_some()
+        || std::env::var_os("FNOX_AGE_KEY_FILE").is_some();
+    println!("{}", if unlocked { "unlocked" } else { "locked" });
+    0
+}
+
+/// List available secret ids (names only, never values) via `fnox list`.
+fn cmd_list() -> i32 {
+    let fnox = std::env::var("FNOX_BIN").unwrap_or_else(|_| "fnox".to_string());
+    let toml = vault_dir().join("fnox.toml");
+    let mut cmd = Command::new(&fnox);
+    cmd.arg("list").arg("-c").arg(&toml).arg("--no-daemon").arg("--non-interactive");
+    inject_identity(&mut cmd);
+    match cmd.status() {
+        Ok(s) => s.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("secret-exec: spawn {fnox}: {e}");
+            1
+        }
+    }
+}
+
+/// Decrypt the passphrase-wrapped (age scrypt) identity file to its plaintext.
+fn decrypt_identity(identity_age_path: &std::path::Path, passphrase: &str) -> Result<String, String> {
+    let encrypted = std::fs::read(identity_age_path)
+        .map_err(|e| format!("cannot read identity ({}): {e}", identity_age_path.display()))?;
+    let passphrase = age::secrecy::SecretString::from(passphrase.to_owned());
+    let decryptor =
+        age::Decryptor::new(&encrypted[..]).map_err(|e| format!("not an age file: {e}"))?;
+    let mut reader = decryptor
+        .decrypt(std::iter::once(&age::scrypt::Identity::new(passphrase) as _))
+        .map_err(|_| "wrong passphrase or corrupt identity".to_string())?;
+    let mut bytes = Vec::new();
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("decrypt read failed: {e}"))?;
+    String::from_utf8(bytes).map_err(|_| "decrypted identity is not valid UTF-8".to_string())
+}
+
+fn session_identity_path() -> std::path::PathBuf {
+    vault_dir().join(".identity.session")
+}
+
+/// Write bytes to `path` with owner-only permissions (0600 on unix).
+fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(bytes)
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+    }
 }
 
 fn vault_dir() -> std::path::PathBuf {
@@ -146,9 +295,13 @@ fn print_help() {
     );
     eprintln!("USAGE:");
     eprintln!("  secret-exec run \"<command with secret://vault/<id> refs>\"");
-    eprintln!("  secret-exec run -- <argv...>\n");
+    eprintln!("  secret-exec run -- <argv...>");
+    eprintln!("  secret-exec unlock          decrypt identity.age (passphrase on stdin) for the session");
+    eprintln!("  secret-exec lock            shred the session identity");
+    eprintln!("  secret-exec status          locked / unlocked");
+    eprintln!("  secret-exec list            list secret ids (names only)\n");
     eprintln!("ENV:");
-    eprintln!("  SECRET_VAULT_DIR    dir holding fnox.toml (default: ~/.config/cteno-secretkit)");
+    eprintln!("  SECRET_VAULT_DIR    dir holding fnox.toml + identity.age (default: ~/.config/cteno-secretkit)");
     eprintln!("  FNOX_BIN            fnox binary (default: fnox)");
-    eprintln!("  FNOX_AGE_KEY[_FILE] age identity for decryption (exported by your unlock step)");
+    eprintln!("  FNOX_AGE_KEY[_FILE] age identity override (else the session unlock is used)");
 }
