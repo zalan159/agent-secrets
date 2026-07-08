@@ -107,6 +107,19 @@ age -p -o identity.age identity.txt && rm identity.txt
 Now `identity.age` (encrypted) + `fnox.toml` (ciphertext) are the only vault
 files at rest — safe to sync anywhere.
 
+### Import your existing keys
+
+Bring the keys you already have into the vault in one shot (encryption only needs
+the recipient, so this works while locked):
+
+```bash
+secret-exec import ~/.env                 # KEY=value lines
+secret-exec import creds.json --format json
+```
+
+The plaintext file is read by the encryptor directly; the values go straight to
+ciphertext in `fnox.toml`. Delete the source file afterwards.
+
 ### Claude Code
 
 Install the plugin directory (`plugins/claude-code`) as a Claude Code plugin; the

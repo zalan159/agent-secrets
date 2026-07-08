@@ -37,6 +37,7 @@ fn main() {
         Some("lock") => cmd_lock(),
         Some("status") => cmd_status(),
         Some("list") => cmd_list(),
+        Some("import") => cmd_import(&args[2..]),
         Some("-h") | Some("--help") | Some("help") | None => {
             print_help();
             0
@@ -236,6 +237,66 @@ fn cmd_list() -> i32 {
     }
 }
 
+/// Import existing secrets into the vault from a file (onboarding). Encryption
+/// only needs the recipient in `fnox.toml`, so this works while locked. The
+/// plaintext file is read by fnox directly and never printed.
+fn cmd_import(rest: &[String]) -> i32 {
+    let mut file: Option<String> = None;
+    let mut provider = std::env::var("SECRET_VAULT_PROVIDER").unwrap_or_else(|_| "local".to_string());
+    let mut format = "env".to_string();
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--provider" => {
+                if let Some(v) = it.next() {
+                    provider = v.clone();
+                }
+            }
+            "--format" => {
+                if let Some(v) = it.next() {
+                    format = v.clone();
+                }
+            }
+            other => {
+                if file.is_none() {
+                    file = Some(other.to_string());
+                }
+            }
+        }
+    }
+    let Some(file) = file else {
+        eprintln!("usage: secret-exec import <file> [--provider <p>] [--format env|json|yaml|toml]");
+        return 2;
+    };
+    let f = match std::fs::File::open(&file) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("secret-exec: cannot open {file}: {e}");
+            return 1;
+        }
+    };
+    let fnox = std::env::var("FNOX_BIN").unwrap_or_else(|_| "fnox".to_string());
+    let toml = vault_dir().join("fnox.toml");
+    match Command::new(&fnox)
+        .arg("import")
+        .arg("--provider")
+        .arg(&provider)
+        .arg(&format)
+        .arg("-c")
+        .arg(&toml)
+        .arg("--no-daemon")
+        .arg("--force")
+        .stdin(std::process::Stdio::from(f))
+        .status()
+    {
+        Ok(s) => s.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("secret-exec: spawn {fnox}: {e}");
+            1
+        }
+    }
+}
+
 /// Decrypt the passphrase-wrapped (age scrypt) identity file to its plaintext.
 fn decrypt_identity(identity_age_path: &std::path::Path, passphrase: &str) -> Result<String, String> {
     let encrypted = std::fs::read(identity_age_path)
@@ -299,7 +360,8 @@ fn print_help() {
     eprintln!("  secret-exec unlock          decrypt identity.age (passphrase on stdin) for the session");
     eprintln!("  secret-exec lock            shred the session identity");
     eprintln!("  secret-exec status          locked / unlocked");
-    eprintln!("  secret-exec list            list secret ids (names only)\n");
+    eprintln!("  secret-exec list            list secret ids (names only)");
+    eprintln!("  secret-exec import <file>   import KEY=value / json / yaml into the vault\n");
     eprintln!("ENV:");
     eprintln!("  SECRET_VAULT_DIR    dir holding fnox.toml + identity.age (default: ~/.config/cteno-secretkit)");
     eprintln!("  FNOX_BIN            fnox binary (default: fnox)");
