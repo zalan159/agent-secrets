@@ -1,0 +1,34 @@
+{
+  "name": "agent-secrets",
+  "version": "0.1.0",
+  "description": "Use API keys, tokens, and passwords to complete tasks WITHOUT the plaintext ever entering the transcript. Invoke whenever a shell command needs a credential (curl with an Authorization/Bearer/API-key header, git push over HTTPS, database URLs, cloud CLIs, deploy tokens, webhook secrets). Reference the secret as secret://vault/<id> and run the command through `secret-exec run`. Also guides first-time vault setup (secret-exec init in a terminal), importing existing keys, and unlocking.",
+  "author": {
+    "name": "zalan159"
+  },
+  "homepage": "https://github.com/zalan159/agent-secrets",
+  "repository": "https://github.com/zalan159/agent-secrets",
+  "license": "MIT",
+  "keywords": [
+    "secrets",
+    "credentials",
+    "vault",
+    "api-key",
+    "password",
+    "security"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Agent Secrets",
+    "shortDescription": "Use API keys & passwords without leaking plaintext into the transcript",
+    "longDescription": "A local age-encrypted secret vault. The agent references a secret as secret://vault/<id> and runs the command through secret-exec run; the real value is injected downstream of what the agent records and scrubbed out of the output. The plaintext never enters the transcript. No daemon, no cloud, no account — each secret-exec run resolves and exits.",
+    "developerName": "zalan159",
+    "category": "Productivity",
+    "capabilities": [
+      "Read"
+    ],
+    "defaultPrompt": [
+      "Use my GitHub token to check who I am"
+    ],
+    "brandColor": "#3DDC97"
+  }
+}

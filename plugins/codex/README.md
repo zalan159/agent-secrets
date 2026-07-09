@@ -1,13 +1,43 @@
 # Codex integration
 
-Codex has no plugin/skill loader like Claude Code, so wire the same behavior in
-through the two seams Codex does have: its project instructions file and its
-sandbox/exec configuration.
+Codex (0.142+) has a plugin marketplace, so agent-secrets installs as a real
+Codex plugin — the same shape as the Claude Code plugin. For older Codex without
+a plugin loader, fall back to the `AGENTS.md` snippet at the bottom.
 
-## 1. Teach the agent the rule (AGENTS.md)
+## Install as a plugin (Codex 0.142+)
+
+The marketplace lives at the repo root (`.agents/plugins/marketplace.json`) and
+this dir (`plugins/codex/`) is the plugin. From a local checkout:
+
+```bash
+codex plugin marketplace add /path/to/agent-secrets   # repo root
+codex plugin add agent-secrets@agent-secrets
+```
+
+Or from the published repo:
+
+```bash
+codex plugin marketplace add zalan159/agent-secrets
+codex plugin add agent-secrets@agent-secrets
+```
+
+`codex plugin list` should then show `agent-secrets@agent-secrets  installed, enabled`.
+The bundled skill (`skills/secret/SKILL.md`) teaches the agent to reference
+`secret://vault/<id>` and wrap commands in `secret-exec run`.
+
+`secret-exec` (and `fnox`) must be on `PATH` inside Codex's exec environment.
+Unlock the vault once for the session (keychain model):
+
+```bash
+printf '%s' "$YOUR_PASSPHRASE" | secret-exec unlock
+# … run Codex; the agent uses secrets via secret-exec run …
+secret-exec lock   # when done
+```
+
+## Fallback: AGENTS.md snippet (older Codex, no plugin loader)
 
 Append the block below to your repo's `AGENTS.md` (or `~/.codex/AGENTS.md` for a
-global rule). It is the Codex-shaped version of the Claude Code skill.
+global rule). It is the Codex-shaped version of the skill.
 
 ```markdown
 ## Secrets
@@ -26,24 +56,6 @@ real value into the command it runs, and scrubs it out of the output before you
 see it. Never echo/print/cat a resolved value; never transform one (base64, hash,
 reverse) to dodge scrubbing; never copy one into a file or another message.
 ```
-
-## 2. Make `secret-exec` reachable
-
-`secret-exec` must be on `PATH` inside Codex's exec sandbox. Point at the vault
-and unlock it for the session before starting Codex:
-
-```bash
-export SECRET_VAULT_DIR="$HOME/.config/agent-secrets"
-export FNOX_BIN="$(command -v fnox)"
-printf '%s' "$YOUR_PASSPHRASE" | secret-exec unlock   # opens the vault for the session
-codex
-# secret-exec lock   # when done
-```
-
-`secret-exec unlock` decrypts `identity.age` into a mode-0600 session file that
-`secret-exec` passes to the `fnox` child alone — never into anything Codex
-records. (If you'd rather manage the identity yourself, exporting `FNOX_AGE_KEY`
-/ `FNOX_AGE_KEY_FILE` overrides the session file.)
 
 ## Notes
 
